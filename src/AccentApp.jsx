@@ -6,226 +6,316 @@ const AccentApp = () => {
   const [isRecording, setIsRecording] = useState(false);
   const [recordings, setRecordings] = useState({});
   const [showFeedback, setShowFeedback] = useState(false);
-  const [activeTab, setActiveTab] = useState('lessons');
   const [completedLessons, setCompletedLessons] = useState(new Set());
   const [streak, setStreak] = useState(0);
   const [error, setError] = useState(null);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
 
   // ============================================================================
-  // FIX #1: Cleanup audio URLs on unmount to prevent memory leaks
+  // AUDIO: Speak word/sentence using Web Speech API
   // ============================================================================
-  useEffect(() => {
-    return () => {
-      Object.values(recordings).forEach(url => {
-        if (url && typeof url === 'string') {
-          try {
-            URL.revokeObjectURL(url);
-          } catch (e) {
-            // URL might already be revoked - safe to ignore
-          }
-        }
-      });
-    };
-  }, [recordings]);
-
-  // ============================================================================
-  // FIX #2: Load persisted data from localStorage on mount
-  // ============================================================================
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem('amerispeak_completedLessons');
-      const lastDate = localStorage.getItem('amerispeak_lastStreakDate');
-      const savedStreak = localStorage.getItem('amerispeak_streak');
-      
-      if (saved) {
-        setCompletedLessons(new Set(JSON.parse(saved)));
-      }
-      
-      if (lastDate && savedStreak) {
-        const today = new Date().toDateString();
-        const parsedStreak = parseInt(savedStreak) || 0;
-        
-        if (lastDate === today) {
-          // Same day - use saved streak
-          setStreak(parsedStreak);
-        } else {
-          // Different day - will be handled when marking complete
-          setStreak(parsedStreak);
-        }
-      }
-    } catch (e) {
-      console.error('Error loading saved progress:', e);
-      setError('Could not load saved progress');
+  const speakWord = (text, rate = 0.85) => {
+    if (!window.speechSynthesis) {
+      setError('Speech synthesis not supported in your browser');
+      return;
     }
-  }, []);
+
+    window.speechSynthesis.cancel();
+    setIsSpeaking(true);
+
+    try {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = rate;
+      utterance.pitch = 1.0;
+      utterance.volume = 1.0;
+      utterance.lang = 'en-US';
+
+      const voices = window.speechSynthesis.getVoices();
+      const americanVoice = voices.find(voice => {
+        const voiceName = voice.name.toLowerCase();
+        const voiceLang = voice.lang.toLowerCase();
+        return (voiceLang.includes('en') && voiceLang.includes('us')) ||
+               (voiceName.includes('google') && voiceName.includes('us')) ||
+               (voiceName.includes('zira') || voiceName.includes('samantha') || 
+                voiceName.includes('victoria') || voiceName.includes('moira')) &&
+               voiceLang.includes('en');
+      });
+
+      if (americanVoice) {
+        utterance.voice = americanVoice;
+      } else {
+        const englishVoice = voices.find(v => v.lang.includes('en-US') || v.lang.includes('en'));
+        if (englishVoice) {
+          utterance.voice = englishVoice;
+        }
+      }
+
+      utterance.onstart = () => setIsSpeaking(true);
+      utterance.onend = () => setIsSpeaking(false);
+      utterance.onerror = (event) => {
+        console.error('[Audio] Speech error:', event.error);
+        setIsSpeaking(false);
+        setError(`Audio error: ${event.error}`);
+        setTimeout(() => setError(null), 3000);
+      };
+
+      window.speechSynthesis.speak(utterance);
+    } catch (error) {
+      console.error('[Audio] Error:', error);
+      setError('Could not play audio');
+      setIsSpeaking(false);
+    }
+  };
 
   // ============================================================================
-  // FIX #1 & #3: Improved startRecording with proper cleanup
+  // RECORDING: Enhanced startRecording with full error handling
   // ============================================================================
   const startRecording = async () => {
     try {
       setError(null);
+      console.log('[Recording] Starting recording...');
       
-      // Stop any existing recording first to prevent multiple simultaneous recordings
+      // Stop any existing recording
       if (mediaRecorderRef.current && isRecording) {
+        console.log('[Recording] Stopping existing recording');
         mediaRecorderRef.current.stop();
         if (mediaRecorderRef.current.stream) {
           mediaRecorderRef.current.stream.getTracks().forEach(track => {
             try {
               track.stop();
             } catch (e) {
-              // Track might already be stopped
+              console.error('[Recording] Error stopping track:', e);
             }
           });
         }
       }
 
-      // Request microphone access
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
+      // Request microphone
+      console.log('[Recording] Requesting microphone access...');
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ 
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          }
+        });
+        console.log('[Recording] ✅ Microphone access granted');
+      } catch (permissionError) {
+        console.error('[Recording] Permission error:', permissionError.name);
+        if (permissionError.name === 'NotAllowedError') {
+          setError('❌ Microphone denied. Please click "Allow" when browser asks for microphone permission.');
+        } else if (permissionError.name === 'NotFoundError') {
+          setError('❌ No microphone found. Please connect a microphone and try again.');
+        } else if (permissionError.name === 'NotSupportedError') {
+          setError('❌ Your browser does not support recording. Please use Chrome, Firefox, Safari 14+, or Edge.');
+        } else {
+          setError(`❌ Microphone error: ${permissionError.message}`);
+        }
+        setIsRecording(false);
+        return;
+      }
+
+      // Create MediaRecorder with best supported MIME type
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : 'audio/mp4';
+      
+      console.log('[Recording] Creating MediaRecorder with MIME:', mimeType);
+      const mediaRecorder = new MediaRecorder(stream, { mimeType });
+      
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
+      let audioDataReceived = false;
 
       mediaRecorder.ondataavailable = (event) => {
-        audioChunksRef.current.push(event.data);
+        console.log('[Recording] Data received:', event.data.size, 'bytes');
+        if (event.data.size > 0) {
+          audioDataReceived = true;
+          audioChunksRef.current.push(event.data);
+        }
       };
 
       mediaRecorder.onstop = () => {
+        console.log('[Recording] Stopped. Chunks:', audioChunksRef.current.length);
+        
         try {
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' });
+          if (!audioDataReceived || audioChunksRef.current.length === 0) {
+            setError('⚠️ No audio captured. Speak clearly and try again.');
+            console.warn('[Recording] No audio chunks');
+            return;
+          }
+
+          const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+          console.log('[Recording] Blob size:', audioBlob.size, 'bytes');
+          
+          if (audioBlob.size === 0) {
+            setError('⚠️ Audio is empty. Check microphone settings and try again.');
+            console.warn('[Recording] Empty blob');
+            return;
+          }
+
           const audioUrl = URL.createObjectURL(audioBlob);
+          console.log('[Recording] URL created');
           
           setRecordings(prev => {
-            // FIX #4: Revoke old URL before creating new one to prevent memory leak
             const oldUrl = prev[currentLesson];
             if (oldUrl) {
               try {
                 URL.revokeObjectURL(oldUrl);
               } catch (e) {
-                // Already revoked
+                console.error('[Recording] Revoke error:', e);
               }
             }
-            
-            return {
-              ...prev,
-              [currentLesson]: audioUrl
-            };
+            return { ...prev, [currentLesson]: audioUrl };
           });
-        } catch (e) {
-          console.error('Error processing audio:', e);
-          setError('Could not process audio recording');
-        }
 
-        // Properly clean up stream
-        stream.getTracks().forEach(track => {
-          try {
-            if (track.enabled) track.stop();
-          } catch (e) {
-            // Track might already be stopped
-          }
-        });
+          setShowFeedback(true);
+          setError(null);
+          console.log('[Recording] ✅ Success');
+        } catch (e) {
+          console.error('[Recording] Processing error:', e);
+          setError('❌ Error processing recording. Please try again.');
+        }
       };
 
+      mediaRecorder.onerror = (event) => {
+        console.error('[Recording] Recorder error:', event.error);
+        setError(`❌ Recording error: ${event.error}`);
+        setIsRecording(false);
+      };
+
+      console.log('[Recording] Starting...');
       mediaRecorder.start();
       setIsRecording(true);
+      console.log('[Recording] ✅ Started');
+
     } catch (error) {
-      console.error('Microphone error:', error);
-      setError('Microphone access denied. Please allow microphone permissions in browser settings.');
+      console.error('[Recording] Exception:', error);
+      setError(`❌ Error: ${error.message}`);
       setIsRecording(false);
     }
   };
 
   // ============================================================================
-  // FIX #3: Improved stopRecording with better error checking
+  // RECORDING: Enhanced stopRecording with better state management
   // ============================================================================
   const stopRecording = () => {
-    if (!mediaRecorderRef.current || !isRecording) {
-      console.warn('No active recording to stop');
-      setError('No active recording found');
+    console.log('[Recording] Stopping...');
+    
+    if (!mediaRecorderRef.current) {
+      setError('❌ No recording in progress');
+      console.warn('[Recording] No recorder instance');
+      return;
+    }
+
+    if (!isRecording) {
+      console.warn('[Recording] Not in recording state');
       return;
     }
 
     try {
-      mediaRecorderRef.current.stop();
+      const state = mediaRecorderRef.current.state;
+      console.log('[Recording] Recorder state:', state);
+      
+      if (state === 'recording') {
+        mediaRecorderRef.current.stop();
+        console.log('[Recording] Stop sent');
+      } else if (state !== 'inactive') {
+        setError(`⚠️ Recorder is ${state}, not ready to stop`);
+        console.warn('[Recording] Invalid state:', state);
+        return;
+      }
 
-      // Safely access and stop stream
+      // Stop audio tracks
       if (mediaRecorderRef.current.stream) {
         mediaRecorderRef.current.stream.getTracks().forEach(track => {
           try {
-            if (track.enabled) {
-              track.stop();
-            }
+            console.log('[Recording] Stopping track:', track.kind);
+            track.stop();
           } catch (e) {
-            // Track might already be stopped
+            console.error('[Recording] Track stop error:', e);
           }
         });
       }
 
       setIsRecording(false);
-      setTimeout(() => setShowFeedback(true), 500);
+      console.log('[Recording] ✅ Stopped');
+      
     } catch (error) {
-      console.error('Error stopping recording:', error);
-      setError('Error stopping recording. Please try again.');
+      console.error('[Recording] Stop error:', error);
+      setError(`❌ Error stopping recording: ${error.message}`);
       setIsRecording(false);
     }
   };
 
-  // ============================================================================
-  // FIX #2: Improved markLessonComplete with proper streak logic
-  // ============================================================================
+  // Cleanup
+  useEffect(() => {
+    return () => {
+      window.speechSynthesis.cancel();
+      Object.values(recordings).forEach(url => {
+        if (url && typeof url === 'string') {
+          try {
+            URL.revokeObjectURL(url);
+          } catch (e) {
+            // Already revoked
+          }
+        }
+      });
+    };
+  }, [recordings]);
+
+  // Load progress
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('amerispeak_completedLessons');
+      const lastDate = localStorage.getItem('amerispeak_lastStreakDate');
+      const savedStreak = localStorage.getItem('amerispeak_streak');
+      
+      if (saved) setCompletedLessons(new Set(JSON.parse(saved)));
+      if (lastDate && savedStreak) setStreak(parseInt(savedStreak) || 0);
+    } catch (e) {
+      console.error('[App] Load error:', e);
+    }
+  }, []);
+
+  // Mark complete
   const markLessonComplete = () => {
     try {
       const newCompleted = new Set(completedLessons);
       newCompleted.add(currentLesson);
       setCompletedLessons(newCompleted);
 
-      // Proper date comparison and streak logic
       const today = new Date().toDateString();
       const lastDate = localStorage.getItem('amerispeak_lastStreakDate');
       let newStreak = streak;
 
       if (!lastDate) {
-        // First time ever
         newStreak = 1;
-      } else if (lastDate === today) {
-        // Same day - don't increment (already counted today)
-        newStreak = streak;
-      } else {
-        // Different day - check if consecutive
-        try {
-          const lastDateObj = new Date(lastDate);
-          const todayObj = new Date(today);
-          const oneDayMs = 24 * 60 * 60 * 1000;
-          const daysDiff = todayObj - lastDateObj;
+      } else if (lastDate !== today) {
+        const lastDateObj = new Date(lastDate);
+        const todayObj = new Date(today);
+        const oneDayMs = 24 * 60 * 60 * 1000;
+        const daysDiff = todayObj - lastDateObj;
 
-          if (daysDiff === oneDayMs) {
-            // Consecutive day - increment
-            newStreak = streak + 1;
-          } else if (daysDiff > oneDayMs) {
-            // Missed a day - reset to 1
-            newStreak = 1;
-          } else {
-            // Should not happen, but handle gracefully
-            newStreak = streak;
-          }
-        } catch (e) {
-          console.error('Error calculating streak:', e);
-          newStreak = streak;
+        if (daysDiff === oneDayMs) {
+          newStreak = streak + 1;
+        } else if (daysDiff > oneDayMs) {
+          newStreak = 1;
         }
       }
 
-      // Save to localStorage
       setStreak(newStreak);
       localStorage.setItem('amerispeak_completedLessons', JSON.stringify([...newCompleted]));
       localStorage.setItem('amerispeak_lastStreakDate', today);
       localStorage.setItem('amerispeak_streak', newStreak);
-      
-      setError(null);
     } catch (e) {
-      console.error('Error marking lesson complete:', e);
-      setError('Could not save lesson completion');
+      console.error('[App] Complete error:', e);
     }
   };
 
@@ -240,7 +330,6 @@ const AccentApp = () => {
       mouthDiagram: "Lips: Slightly rounded | Tongue: Curled back, not touching roof | Jaw: Relaxed",
       tips: ["Don't roll your 'r' like in Hindi", "Keep tongue loose and retracted", "Let air flow freely"],
       example: "The river runs really bright.",
-      audioDemonstration: "🎵 (American pronunciation example)"
     },
     {
       id: 2,
@@ -252,7 +341,6 @@ const AccentApp = () => {
       mouthDiagram: "Lips: Parted | Tongue: Between teeth | Air: Flows between tongue and teeth",
       tips: ["Place tongue between upper and lower teeth", "Unvoiced 'th' (think) vs Voiced 'th' (this)", "Not 't' or 'd' - actual 'th'"],
       example: "This is the thing about that.",
-      audioDemonstration: "🎵 (American pronunciation example)"
     },
     {
       id: 3,
@@ -264,7 +352,6 @@ const AccentApp = () => {
       mouthDiagram: "Mouth: Wide open | Jaw: Dropped | Tongue: Flat on bottom | Like 'ah' but not quite",
       tips: ["Drop your jaw wide", "Don't round your lips", "It's between /a/ and /e/"],
       example: "The man has a bad cat.",
-      audioDemonstration: "🎵 (American pronunciation example)"
     },
     {
       id: 4,
@@ -276,7 +363,6 @@ const AccentApp = () => {
       mouthDiagram: "Skip the first letters entirely - don't pronounce them",
       tips: ["Knight = /naɪt/ (silent K)", "Knife = /naɪf/ (silent K)", "Gnome = /noʊm/ (silent G)"],
       example: "The knight had a knife.",
-      audioDemonstration: "🎵 (American pronunciation example)"
     },
     {
       id: 5,
@@ -287,8 +373,7 @@ const AccentApp = () => {
       pronunciation: "Word stress variations",
       mouthDiagram: "Stress: Louder, longer, higher pitch | Unstressed: Softer, shorter, schwa sound",
       tips: ["Stress first syllable for nouns", "Stress second for verbs", "Unstressed syllables become 'uh' sound"],
-      example: "Please PRES-ent the RE-cord.",
-      audioDemonstration: "🎵 (American pronunciation example)"
+      example: "Please present the record.",
     },
     {
       id: 6,
@@ -300,7 +385,6 @@ const AccentApp = () => {
       mouthDiagram: "Sounds blend together smoothly without clear breaks",
       tips: ["Did you → Didja", "Want to → Wanna", "Going to → Gonna", "Natural conversation"],
       example: "Did you wanna go?",
-      audioDemonstration: "🎵 (American pronunciation example)"
     },
     {
       id: 7,
@@ -312,7 +396,6 @@ const AccentApp = () => {
       mouthDiagram: "Tongue: Tip touches roof, sides drop | Lips: Relaxed | Air: Flows around sides",
       tips: ["Tongue tip on the roof", "Not heavy like Indian /l/", "Softer, more flowing"],
       example: "The light is lovely and tall.",
-      audioDemonstration: "🎵 (American pronunciation example)"
     },
     {
       id: 8,
@@ -324,7 +407,6 @@ const AccentApp = () => {
       mouthDiagram: "Teeth: Lower lip behind upper teeth | Air: Continuous friction",
       tips: ["Lower lip between teeth (like 'f')", "But with vocal cords vibrating", "Not 'w'"],
       example: "The vivid video has great voice.",
-      audioDemonstration: "🎵 (American pronunciation example)"
     }
   ];
 
@@ -365,17 +447,23 @@ const AccentApp = () => {
       {error && (
         <div className="bg-red-100 border-l-4 border-red-500 p-4 mx-4 mt-4 rounded flex items-start gap-3">
           <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-          <div>
-            <p className="text-red-800 font-semibold">Error</p>
+          <div className="flex-1">
+            <p className="text-red-800 font-semibold">Notice</p>
             <p className="text-red-700 text-sm">{error}</p>
           </div>
+          <button
+            onClick={() => setError(null)}
+            className="text-red-600 hover:text-red-800 font-bold"
+          >
+            ✕
+          </button>
         </div>
       )}
 
       {/* Main Content */}
       <main className="max-w-6xl mx-auto px-6 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Sidebar - Lessons List */}
+          {/* Sidebar */}
           <aside className="lg:col-span-1">
             <div className="sticky top-24 space-y-3">
               <h2 className="text-lg font-bold text-gray-800 mb-4">Your Path</h2>
@@ -409,7 +497,7 @@ const AccentApp = () => {
             </div>
           </aside>
 
-          {/* Main Content Area */}
+          {/* Main Content */}
           <div className="lg:col-span-2 space-y-6">
             {/* Lesson Card */}
             <div className="bg-white rounded-2xl shadow-lg overflow-hidden">
@@ -426,7 +514,7 @@ const AccentApp = () => {
                 </div>
               </div>
 
-              {/* Content Sections */}
+              {/* Content */}
               <div className="p-8 space-y-8">
                 {/* Challenge */}
                 <div className="bg-red-50 border-l-4 border-red-400 p-4 rounded">
@@ -450,17 +538,23 @@ const AccentApp = () => {
                 {/* Practice Words */}
                 <div>
                   <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
-                    <span className="text-2xl">🎯</span> Practice Words
+                    <span className="text-2xl">🎯</span> Practice Words (Tap to hear)
                   </h3>
                   <div className="grid grid-cols-2 gap-4">
                     {lesson.words.map((word, idx) => (
                       <button
                         key={idx}
-                        className="group relative bg-gradient-to-br from-blue-50 to-purple-50 p-4 rounded-lg border-2 border-blue-200 hover:border-blue-400 transition-all hover:shadow-md"
+                        onClick={() => speakWord(word, 0.85)}
+                        disabled={isSpeaking}
+                        className={`group relative bg-gradient-to-br from-blue-50 to-purple-50 p-4 rounded-lg border-2 border-blue-200 hover:border-blue-400 transition-all hover:shadow-md active:scale-95 cursor-pointer ${
+                          isSpeaking ? 'opacity-75' : ''
+                        }`}
+                        title={`Click to hear: ${word}`}
                       >
                         <p className="font-bold text-lg text-gray-800 text-center">{word}</p>
-                        <p className="text-xs text-gray-500 text-center mt-2 opacity-0 group-hover:opacity-100 transition">
-                          Tap to hear
+                        <p className="text-xs text-gray-500 text-center mt-2 opacity-0 group-hover:opacity-100 transition flex items-center justify-center gap-1">
+                          <Volume2 className="w-3 h-3" />
+                          {isSpeaking ? 'Playing...' : 'Tap to hear'}
                         </p>
                       </button>
                     ))}
@@ -482,31 +576,57 @@ const AccentApp = () => {
                   </ul>
                 </div>
 
-                {/* Example Sentence */}
+                {/* Example */}
                 <div className="bg-blue-50 border-2 border-blue-200 p-6 rounded-xl">
                   <h3 className="font-bold text-gray-800 mb-3">Example in Context</h3>
                   <p className="text-lg text-gray-700 italic mb-4">"{lesson.example}"</p>
-                  <button className="flex items-center gap-2 bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-colors font-semibold">
+                  <button 
+                    onClick={() => speakWord(lesson.example, 0.8)}
+                    disabled={isSpeaking}
+                    className={`flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-6 py-3 rounded-lg transition-colors font-semibold ${
+                      isSpeaking ? 'animate-pulse' : 'active:scale-95'
+                    }`}
+                  >
                     <Volume2 className="w-5 h-5" />
-                    Listen to Native Speaker
+                    {isSpeaking ? 'Playing...' : 'Listen to Native Speaker'}
                   </button>
                 </div>
 
-                {/* Recording Section */}
+                {/* Recording Section - ENHANCED */}
                 <div className="bg-gradient-to-br from-orange-50 to-red-50 p-6 rounded-xl border-2 border-orange-300">
                   <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
                     <Mic className="w-5 h-5 text-red-600" /> Record Your Voice
                   </h3>
-                  <p className="text-gray-700 mb-4">Read the example sentence aloud:</p>
-                  <p className="bg-white p-4 rounded-lg mb-4 italic text-gray-800 border-l-4 border-orange-400">
+                  
+                  <p className="text-gray-700 mb-2 font-semibold">Read the example sentence aloud:</p>
+                  <p className="bg-white p-4 rounded-lg mb-4 italic text-gray-800 border-l-4 border-orange-400 font-medium">
                     "{lesson.example}"
                   </p>
-                  
-                  <div className="flex gap-3">
+
+                  {/* Instructions */}
+                  <div className="bg-blue-50 border-l-4 border-blue-400 p-3 rounded mb-4">
+                    <p className="text-xs text-blue-800 font-semibold">💡 Tips for best results:</p>
+                    <ul className="text-xs text-blue-700 mt-2 space-y-1">
+                      <li>• Allow microphone permission when prompted</li>
+                      <li>• Speak clearly and at a normal pace</li>
+                      <li>• Use a quiet room with good microphone</li>
+                    </ul>
+                  </div>
+
+                  {/* Recording Indicator */}
+                  {isRecording && (
+                    <div className="bg-red-100 border-2 border-red-400 p-3 rounded mb-4 flex items-center gap-3">
+                      <div className="w-3 h-3 bg-red-600 rounded-full animate-pulse"></div>
+                      <p className="text-sm font-semibold text-red-800">🔴 Recording in progress... Speak now!</p>
+                    </div>
+                  )}
+
+                  {/* Buttons */}
+                  <div className="flex gap-3 mb-4">
                     {!isRecording ? (
                       <button
                         onClick={startRecording}
-                        className="flex-1 flex items-center justify-center gap-2 bg-red-600 hover:bg-red-700 text-white px-6 py-4 rounded-lg transition-colors font-bold text-lg active:scale-95"
+                        className="flex-1 flex items-center justify-center gap-2 bg-red-600 hover:bg-red-700 active:scale-95 text-white px-6 py-4 rounded-lg transition-all font-bold text-lg"
                       >
                         <Mic className="w-6 h-6" />
                         Start Recording
@@ -517,19 +637,43 @@ const AccentApp = () => {
                         className="flex-1 flex items-center justify-center gap-2 bg-red-900 hover:bg-red-950 text-white px-6 py-4 rounded-lg transition-colors font-bold text-lg animate-pulse"
                       >
                         <Mic className="w-6 h-6 animate-bounce" />
-                        Stop & Analyze
+                        Stop Recording
                       </button>
                     )}
                   </div>
 
+                  {/* Success Message */}
+                  {recordings[currentLesson] && !isRecording && (
+                    <div className="bg-green-100 border-2 border-green-400 p-3 rounded mb-4">
+                      <p className="text-sm font-semibold text-green-800">✅ Recording saved!</p>
+                    </div>
+                  )}
+
+                  {/* Playback */}
                   {recordings[currentLesson] && (
-                    <div className="mt-4 p-4 bg-white rounded-lg border-2 border-green-300">
-                      <p className="text-sm text-gray-600 mb-3">Your Recording:</p>
+                    <div className="bg-white p-4 rounded-lg border-2 border-green-300">
+                      <p className="text-sm text-gray-600 mb-3 font-semibold">Your Recording:</p>
                       <audio
                         src={recordings[currentLesson]}
                         className="w-full"
                         controls
                       />
+                      <p className="text-xs text-gray-500 mt-2">
+                        Listen and compare with the native speaker example above.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Troubleshooting */}
+                  {!recordings[currentLesson] && !isRecording && (
+                    <div className="bg-yellow-50 border-l-4 border-yellow-400 p-3 rounded">
+                      <p className="text-xs text-yellow-800 font-semibold">🔧 Troubleshooting:</p>
+                      <ul className="text-xs text-yellow-700 mt-2 space-y-1">
+                        <li>• Make sure you clicked "Allow" for microphone</li>
+                        <li>• Check microphone is connected</li>
+                        <li>• Try Chrome or Firefox</li>
+                        <li>• Press F12 and check Console for errors</li>
+                      </ul>
                     </div>
                   )}
                 </div>
@@ -575,16 +719,16 @@ const AccentApp = () => {
                       <div className="mt-4 p-4 bg-yellow-50 rounded-lg border-2 border-yellow-200">
                         <p className="text-sm font-semibold text-gray-800 mb-2">Areas to Improve:</p>
                         <ul className="text-sm text-gray-700 space-y-1">
-                          <li>• Drop your jaw more for the '{lesson.pronunciation}' sound</li>
+                          <li>• Drop your jaw more for clear pronunciation</li>
                           <li>• Reduce the retroflex 'r' at the beginning</li>
-                          <li>• Maintain consistent stress on the first word</li>
+                          <li>• Maintain consistent stress and intonation</li>
                         </ul>
                       </div>
                     </div>
                   </div>
                 )}
 
-                {/* Complete Button - FIX #5: Improved state management */}
+                {/* Complete Button */}
                 <div className="space-y-2">
                   {!isLessonComplete ? (
                     <button
