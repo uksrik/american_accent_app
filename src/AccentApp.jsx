@@ -35,6 +35,19 @@ const AccentApp = () => {
   const [activityByDate, setActivityByDate] = useState({});
   const [dailyGoal, setDailyGoal] = useState(10);
   const [xp, setXp] = useState(0);
+  const defaultConsentPreferences = {
+    region: 'other', // 'eu', 'ca', 'other'
+    age13Plus: true,
+    analytics: false,
+    ads: false,
+    personalization: false,
+    doNotSellShare: true,
+    timestamp: null,
+  };
+  const [consentPreferences, setConsentPreferences] = useState(defaultConsentPreferences);
+  const [consentDraft, setConsentDraft] = useState(defaultConsentPreferences);
+  const [showConsentBanner, setShowConsentBanner] = useState(false);
+  const [showConsentModal, setShowConsentModal] = useState(false);
   
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
@@ -123,6 +136,7 @@ const AccentApp = () => {
       const savedDailyGoal = localStorage.getItem('american_accent_dailyGoal');
       const savedXp = localStorage.getItem('american_accent_xp');
       const savedReviewItems = localStorage.getItem('american_accent_reviewItems');
+      const savedConsentPreferences = localStorage.getItem('american_accent_consentPreferences');
       
       if (saved) setCompletedLessons(new Set(JSON.parse(saved)));
       if (lastDate && savedStreak) setStreak(parseInt(savedStreak) || 0);
@@ -136,9 +150,18 @@ const AccentApp = () => {
       } else {
         initializeReviewItems();
       }
+      if (savedConsentPreferences) {
+        const parsedConsent = JSON.parse(savedConsentPreferences);
+        setConsentPreferences({ ...defaultConsentPreferences, ...parsedConsent });
+        setConsentDraft({ ...defaultConsentPreferences, ...parsedConsent });
+        setShowConsentBanner(false);
+      } else {
+        setShowConsentBanner(true);
+      }
       
     } catch (e) {
       console.error('[App] Load error:', e);
+      setShowConsentBanner(true);
     }
   }, []);
 
@@ -824,6 +847,55 @@ const AccentApp = () => {
     setCurrentReviewItem(prev => {
       if (reviewItems.length === 0) return 0;
       return Math.min(reviewItems.length - 1, prev + 1);
+    });
+  };
+
+  const saveConsentPreferences = (nextPreferences) => {
+    const normalized = {
+      ...defaultConsentPreferences,
+      ...nextPreferences,
+      age13Plus: !!nextPreferences.age13Plus,
+      timestamp: new Date().toISOString(),
+    };
+
+    // COPPA guardrail: for users under 13, force non-essential data uses off.
+    if (!normalized.age13Plus) {
+      normalized.analytics = false;
+      normalized.ads = false;
+      normalized.personalization = false;
+      normalized.doNotSellShare = true;
+    }
+
+    setConsentPreferences(normalized);
+    setConsentDraft(normalized);
+    setShowConsentBanner(false);
+    setShowConsentModal(false);
+
+    try {
+      localStorage.setItem('american_accent_consentPreferences', JSON.stringify(normalized));
+    } catch (e) {
+      console.error('[Consent] Persist error:', e);
+    }
+  };
+
+  const handleAcceptAllConsent = () => {
+    saveConsentPreferences({
+      ...consentDraft,
+      analytics: true,
+      ads: true,
+      personalization: true,
+      doNotSellShare: false,
+      age13Plus: true,
+    });
+  };
+
+  const handleRejectNonEssentialConsent = () => {
+    saveConsentPreferences({
+      ...consentDraft,
+      analytics: false,
+      ads: false,
+      personalization: false,
+      doNotSellShare: true,
     });
   };
 
@@ -1688,8 +1760,150 @@ const AccentApp = () => {
           <p className="text-gray-400">American Accent Trainer • Made for Indian English speakers</p>
           <p className="text-gray-500 text-sm mt-2">Features: Lessons • Progress Analytics • Idioms • Practical Conversations • AI Chat • Spaced Repetition • Offline Mode</p>
           <p className="text-gray-500 text-sm mt-2">Keep practicing daily for best results! 🚀</p>
+          <button
+            onClick={() => {
+              setConsentDraft(consentPreferences);
+              setShowConsentModal(true);
+            }}
+            className="mt-4 text-sm text-blue-300 underline hover:text-blue-200"
+          >
+            Privacy Settings (GDPR/CCPA/COPPA)
+          </button>
         </div>
       </footer>
+
+      {showConsentModal && (
+        <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-white rounded-xl shadow-2xl border border-gray-200">
+            <div className="px-6 py-4 border-b border-gray-200">
+              <h3 className="text-xl font-bold text-gray-900">Privacy & Consent Controls</h3>
+              <p className="text-sm text-gray-600 mt-1">
+                Configure consent for GDPR (EU), CCPA (California), and COPPA (children under 13).
+              </p>
+            </div>
+            <div className="p-6 space-y-5">
+              <div>
+                <label className="text-sm font-semibold text-gray-700">Region</label>
+                <select
+                  value={consentDraft.region}
+                  onChange={(e) => setConsentDraft(prev => ({ ...prev, region: e.target.value }))}
+                  className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2"
+                >
+                  <option value="eu">European Union (GDPR)</option>
+                  <option value="ca">California (CCPA)</option>
+                  <option value="other">Other Region</option>
+                </select>
+              </div>
+
+              <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+                <label className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={consentDraft.age13Plus}
+                    onChange={(e) => setConsentDraft(prev => ({ ...prev, age13Plus: e.target.checked }))}
+                    className="mt-1"
+                  />
+                  <span className="text-sm text-gray-800">
+                    I confirm the user is age 13 or older.
+                    <span className="block text-xs text-gray-600 mt-1">
+                      If unchecked, non-essential processing (analytics, ads, personalization) is disabled for COPPA safety.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div className="space-y-3">
+                <label className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2">
+                  <span className="text-sm text-gray-800">Analytics cookies/data</span>
+                  <input
+                    type="checkbox"
+                    checked={consentDraft.analytics}
+                    disabled={!consentDraft.age13Plus}
+                    onChange={(e) => setConsentDraft(prev => ({ ...prev, analytics: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2">
+                  <span className="text-sm text-gray-800">Personalized ads</span>
+                  <input
+                    type="checkbox"
+                    checked={consentDraft.ads}
+                    disabled={!consentDraft.age13Plus}
+                    onChange={(e) => setConsentDraft(prev => ({ ...prev, ads: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2">
+                  <span className="text-sm text-gray-800">Personalization features</span>
+                  <input
+                    type="checkbox"
+                    checked={consentDraft.personalization}
+                    disabled={!consentDraft.age13Plus}
+                    onChange={(e) => setConsentDraft(prev => ({ ...prev, personalization: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2">
+                  <span className="text-sm text-gray-800">Do not sell/share my personal information (CCPA)</span>
+                  <input
+                    type="checkbox"
+                    checked={consentDraft.doNotSellShare}
+                    onChange={(e) => setConsentDraft(prev => ({ ...prev, doNotSellShare: e.target.checked }))}
+                  />
+                </label>
+              </div>
+            </div>
+            <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-2 justify-end">
+              <button
+                onClick={() => setShowConsentModal(false)}
+                className="px-4 py-2 rounded-lg border border-gray-300 text-gray-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => saveConsentPreferences(consentDraft)}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold"
+              >
+                Save Preferences
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showConsentBanner && (
+        <div className="fixed bottom-0 left-0 right-0 z-50 border-t border-gray-300 bg-white/95 backdrop-blur">
+          <div className="max-w-6xl mx-auto px-4 py-4">
+            <p className="text-sm text-gray-800">
+              We use data for essential app functionality and, with your consent, for analytics and ads.
+              This consent flow supports GDPR (EU), CCPA (California), and COPPA protections.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                onClick={handleAcceptAllConsent}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold"
+              >
+                Accept All
+              </button>
+              <button
+                onClick={handleRejectNonEssentialConsent}
+                className="px-4 py-2 rounded-lg bg-gray-200 text-gray-800 font-semibold"
+              >
+                Reject Non-Essential
+              </button>
+              <button
+                onClick={() => {
+                  setConsentDraft(consentPreferences);
+                  setShowConsentModal(true);
+                }}
+                className="px-4 py-2 rounded-lg border border-gray-300 text-gray-700 font-semibold"
+              >
+                Customize
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
