@@ -70,10 +70,12 @@ const AccentApp = () => {
 
   // Download lessons for offline use
   const downloadForOffline = (lessonId) => {
-    const newDownloads = new Set(offlineDownloads);
-    newDownloads.add(lessonId);
-    setOfflineDownloads(newDownloads);
-    localStorage.setItem('american_accent_offline', JSON.stringify([...newDownloads]));
+    setOfflineDownloads(prev => {
+      const newDownloads = new Set(prev);
+      newDownloads.add(lessonId);
+      localStorage.setItem('american_accent_offline', JSON.stringify([...newDownloads]));
+      return newDownloads;
+    });
     setError(null);
     setTimeout(() => setError('✅ Lesson downloaded for offline use!'), 100);
   };
@@ -1909,3 +1911,4 @@ const AccentApp = () => {
 };
 
 export default AccentApp;
+
